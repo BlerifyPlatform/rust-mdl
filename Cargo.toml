@@ -6,7 +6,11 @@ license = "Apache-2.0"
 description = "Rust client for Blerify's Issuance API (ISO 18013-5 mDL)."
 
 [dependencies]
-reqwest = { version = "0.12", features = ["json"] }
+# rustls-tls (not the default native-tls): consumers of this crate build a rustls-only
+# tree (e.g. issuer-backend pins reqwest to rustls-tls). Pulling default-tls here would,
+# via Cargo feature unification, enable native-tls/OpenSSL in the consumer and flip reqwest's
+# default TLS backend — so keep this crate on rustls to match and avoid dragging in OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["sync", "macros", "rt-multi-thread"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
