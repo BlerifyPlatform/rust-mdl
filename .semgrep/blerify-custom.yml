@@ -1,0 +1,97 @@
+#  Blerify custom Semgrep rules — codify OWASP A05 (Injection) findings and Vert.x/Mongo-specific
+#  anti-patterns the generic registry rulesets (p/security-audit, p/owasp-top-ten) do NOT model.
+#  The common A05 classes (SQLi, command, XSS, SSTI, XXE, path traversal, LDAP, deserialization)
+#  are already covered by those registry packs — these rules only add what is Blerify-specific.
+#  Rules whose language is absent in a repo are simply skipped.
+
+rules:
+  # --------------------------------------------------------------------------------------------
+  # A05 — NoSQL injection via Mongo $regex built by concatenation.
+  # Origin: CredentialRepository.selectByIssuerSubject.
+  # --------------------------------------------------------------------------------------------
+  - id: blerify-mongo-regex-concatenation
+    languages: [java]
+    severity: ERROR
+    message: >-
+      NoSQL injection: a concatenated value is placed inside a Mongo $regex. Escape the value with
+      java.util.regex.Pattern.quote(...) and anchor it ("$"), or use an exact match
+      (.put("_id", id)). Raw metacharacters allow ReDoS and matching other holders' documents.
+    metadata:
+      owasp: "A05:2025 Injection"
+      cwe: ["CWE-943", "CWE-1333"]
+    patterns:
+      - pattern: $O.put("$regex", $A + $B)
+      - pattern-not: $O.put("$regex", java.util.regex.Pattern.quote(...) + ...)
+      - pattern-not: $O.put("$regex", Pattern.quote(...) + ...)
+
+  # --------------------------------------------------------------------------------------------
+  # A05 — JSON injection: a JSON document is built by textual replace() and re-parsed.
+  # Origin: W3CCredentialCreateService.buildCredentialFromTemplate.
+  # --------------------------------------------------------------------------------------------
+  - id: blerify-json-built-by-string-replace
+    languages: [java]
+    severity: ERROR
+    mode: taint
+    message: >-
+      JSON injection: a JSON string built with String.replace(...) is re-parsed with new JsonObject().
+      A value containing JSON metacharacters can change the document structure (credential forgery).
+      Substitute on the parsed object model (JsonObject.put / a recursive walk), not on the text.
+    metadata:
+      owasp: "A05:2025 Injection"
+      cwe: ["CWE-91", "CWE-74"]
+    pattern-sources:
+      - pattern: $S.replace(...)
+    pattern-sinks:
+      - pattern: new JsonObject(...)
+
+  # --------------------------------------------------------------------------------------------
+  # A05 — Mongo $where runs server-side JavaScript: never build it from data (JS injection).
+  # --------------------------------------------------------------------------------------------
+  - id: blerify-mongo-where-operator
+    languages: [java]
+    severity: ERROR
+    message: >-
+      Mongo $where evaluates server-side JavaScript and is a NoSQL/JS injection sink. Express the
+      query with field operators ($eq, $in, $regex with Pattern.quote, ...) instead of $where.
+    metadata:
+      owasp: "A05:2025 Injection"
+      cwe: ["CWE-943"]
+    pattern: $O.put("$where", ...)
+
+  # --------------------------------------------------------------------------------------------
+  # A05 — NoSQL operator injection: a raw object mapped from (possibly user) data is passed as the
+  # QUERY filter of a Vert.x Mongo find, so attacker keys like {"$gt":...} become query operators.
+  # (Passing mapFrom(...) as the *document* of an insert/replace is fine — only the filter matters.)
+  # --------------------------------------------------------------------------------------------
+  - id: blerify-mongo-query-from-mapfrom
+    languages: [java]
+    severity: WARNING
+    message: >-
+      NoSQL operator injection risk: a JsonObject.mapFrom(...) is used as a Mongo query filter.
+      If the mapped object is request-derived, keys such as {"$gt":...} become query operators.
+      Build the filter explicitly with literal field names and bound values.
+    metadata:
+      owasp: "A05:2025 Injection"
+      cwe: ["CWE-943"]
+    pattern-either:
+      - pattern: $M.find($C, io.vertx.core.json.JsonObject.mapFrom(...))
+      - pattern: $M.findOne($C, io.vertx.core.json.JsonObject.mapFrom(...), ...)
+      - pattern: $M.findWithOptions($C, io.vertx.core.json.JsonObject.mapFrom(...), ...)
+
+  # --------------------------------------------------------------------------------------------
+  # A05 — OS command execution. Blerify services are Vert.x/async and should not shell out; any
+  # exec is a command-injection surface (and blocks the event loop). Origin: auth SystemUtils.
+  # --------------------------------------------------------------------------------------------
+  - id: blerify-os-command-execution
+    languages: [java, kotlin]
+    severity: WARNING
+    message: >-
+      OS command execution in a Vert.x service: this is a command-injection surface and blocks the
+      event loop. Avoid shelling out; use a JVM/native API instead. If unavoidable, never build the
+      command or its arguments from untrusted input, and pass arguments as a list (no shell).
+    metadata:
+      owasp: "A05:2025 Injection"
+      cwe: ["CWE-78"]
+    pattern-either:
+      - pattern: Runtime.getRuntime().exec(...)
+      - pattern: new ProcessBuilder(...)
